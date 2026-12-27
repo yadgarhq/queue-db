@@ -106,6 +106,13 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 # RPC answered UNIMPLEMENTED; QU3's handlers make it a normal one.
 # `tests/chart_request_deadline.rs` still reads `min_request_timeout()` from it.
 yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
+# The `metrics` FACADE for the QU4 gauges and the delivered counter
+# (plan, "Behaviour (`queue-db`)"). 0.25, the estate's version: it is the one
+# `yadgar-telemetry` installs its exporter for, so a value recorded here reaches
+# the same `/metrics` endpoint. A second, semver-incompatible `metrics` would be
+# a second facade with no recorder, and every value recorded on it would be
+# lost; `cargo tree -i metrics` shows one version.
+metrics = "0.25"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
@@ -114,6 +121,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
+# `tests/gauges.rs` renders the counter and the gauges through the SAME
+# exporter `yadgar-telemetry` installs (0.19, already in the lock file), as a
+# thread-local recorder per test, so a test reads exactly the text a scrape
+# reads.
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 # `tests/boot.rs` reads `chart/values.schema.json` as JSON to hold the five
 # intake and notice bounds to `required`, `integer` and `minimum` 1. Already
 # in the lock file by way of sqlx's `json` feature.

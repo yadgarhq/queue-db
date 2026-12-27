@@ -5,7 +5,8 @@
 //! notice insert and collapse that a settle and a reap share in [`notice`].
 //! [`handlers`] holds the generated trait's implementation and the one
 //! transaction shape every RPC runs (READ COMMITTED, the ADR-1616 deadlock
-//! budget, the ADR-1019 deadline). QU4 serves `DeliverNotices`.
+//! budget, the ADR-1019 deadline). Stage QU4 serves `DeliverNotices` in
+//! [`deliver`]; the four queue gauges are in [`crate::gauges`].
 //! `ClaimNotices`, `AckNotices` and `PublishNotice` stay `UNIMPLEMENTED` in
 //! slice 1 (ADR-1701: a notice is acknowledged on attach, and a settle is its
 //! only producer).
@@ -30,6 +31,7 @@ use yadgar_telemetry::observe::Outcome;
 use crate::boot::Bounds;
 use crate::pb::yadgar::common::v1::Scope;
 
+pub mod deliver;
 pub mod handlers;
 pub mod intake;
 pub mod notice;
@@ -69,22 +71,23 @@ impl QueueDb {
         &self.bounds
     }
 
-    /// The test seams of QU3's criteria. See [`Hooks`].
+    /// The test seams of QU3's and QU4's criteria. See [`Hooks`].
     pub fn hooks(&self) -> &Hooks {
         &self.hooks
     }
 }
 
-/// The seams QU3's criteria name as "a test hook".
+/// The seams QU3's and QU4's criteria name as "a test hook".
 ///
 /// COMPILED INTO THE SHIPPED BINARY, NOT BEHIND A CARGO FEATURE. The shared CI
 /// runs `cargo test --no-default-features` beside `--all-features` once a
 /// crate declares a feature, and audits what each run executed; a feature
 /// would add a second build of this crate for these fields. Nothing in `main`
-/// sets a hook. In a deployment `deadlock_retries` is a live counter (one
-/// atomic add per 1213 retry), and every other field only reads its default:
-/// false, 0, false. `notice_updates` records nothing unless a test sets
-/// `record_notice_updates`, so it cannot grow in a running service.
+/// sets a hook. In a deployment `deadlock_retries` and `transactions` are live
+/// counters (one atomic add per 1213 retry, one per `BEGIN`), and every other
+/// field only reads its default: false or 0. `notice_updates` records nothing
+/// unless a test sets `record_notice_updates`, so it cannot grow in a running
+/// service.
 #[derive(Debug, Default)]
 pub struct Hooks {
     /// How many times a transaction ran again after error 1213 (ADR-1616).
@@ -103,6 +106,16 @@ pub struct Hooks {
     /// The `seq` of each notice a collapse updated, in the order updated,
     /// while `record_notice_updates` is set.
     pub notice_updates: Mutex<Vec<u64>>,
+    /// How many transactions `in_txn` began. QU4 criterion 11: a delivery to
+    /// an empty inbox opens none.
+    pub transactions: AtomicU32,
+    /// When above 0, `DeliverNotices` sleeps this many milliseconds inside
+    /// its transaction, after its locking read and before its delete
+    /// (QU4 criteria 7, 8 and 13).
+    pub hold_deliver_after_select_ms: AtomicU64,
+    /// Set when a delivery begins that hold, so a test starts its concurrent
+    /// call only once the locks are held.
+    pub deliver_held: AtomicBool,
 }
 
 /// Admit [`CALLER`] and refuse every other name, and no name at all.
@@ -145,14 +158,6 @@ pub(crate) fn envelope<T: prost::Message + std::fmt::Debug>(response: &T) -> Out
         rows: 1,
         ..Default::default()
     }
-}
-
-/// The stub's answer for an RPC a later stage serves: `UNIMPLEMENTED`, naming
-/// the RPC and that stage.
-pub fn not_yet<T>(rpc: &str, stage: &str) -> Result<T, Status> {
-    Err(Status::unimplemented(format!(
-        "{rpc} is not served yet: queue-db serves it from stage {stage}"
-    )))
 }
 
 /// The answer for a shipped notice RPC that no slice-1 stage serves.

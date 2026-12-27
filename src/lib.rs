@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod gauges;
 pub mod rotate;
 pub mod schema;
 pub mod service;

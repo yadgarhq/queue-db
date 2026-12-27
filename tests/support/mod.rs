@@ -116,6 +116,17 @@ impl World {
     }
 }
 
+/// A second pool on the per-test database `name`, as a second replica of
+/// `queue-db` opens one (QU4 G4).
+pub async fn pool_for(name: &str) -> MySqlPool {
+    assert_test_db_name(name);
+    sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(FIXTURE_POOL_SIZE)
+        .connect(&format!("{}/{name}", base()))
+        .await
+        .expect("second pool")
+}
+
 /// The chart's shipped intake and notice bounds ("Request bounds"), as
 /// `boot::bounds` reads them: the binary has no default for any of them.
 pub const SHIPPED_BOUNDS: [(&str, &str); 5] = [
