@@ -30,6 +30,7 @@ use yadgar_telemetry::observe::Outcome;
 
 use crate::boot::Bounds;
 use crate::pb::yadgar::common::v1::Scope;
+use crate::pb::yadgar::queue::v1::queue_db_service_server::QueueDbServiceServer;
 
 pub mod deliver;
 pub mod handlers;
@@ -46,6 +47,31 @@ pub const SERVICE: &str = "queue-db";
 /// spelled otherwise is not that leaf.
 pub const CALLER: &str = "queue-caller";
 
+/// The plan's payload bound: a job's `payload` is at most 4,194,304 bytes (plan
+/// "Schema"; the gRPC message limit `queue` and the sinks meet). It is the
+/// schema's CHECK, restated in [`intake::MAX_PAYLOAD_BYTES`].
+pub const PAYLOAD_BOUND: usize = 4_194_304;
+
+/// Room for one request's other fields (scope, idempotency, fingerprint,
+/// summary, seal) beside a payload at its bound.
+const ENVELOPE: usize = 65_536;
+
+/// The largest request this server decodes: one `EnqueueWrite` at the payload
+/// bound plus its envelope. Tonic's own decode default is 4 MiB, which a
+/// payload at the bound already passes. `SettleWrites` (at most 100 outcomes,
+/// `detail` at most 1,024 bytes each) is far below it. The limit applies to
+/// every RPC on the server (#1262).
+pub const REQUEST_DECODE_LIMIT: usize = PAYLOAD_BOUND + ENVELOPE;
+
+/// The most jobs one `ClaimWrites` may answer (`limit` 1..100, plan "Schema").
+pub const CLAIM_BATCH_MAX: usize = 100;
+
+/// The largest `ClaimWrites` answer, in bytes: the batch maximum times one
+/// payload at its bound plus its envelope, plus the answer's own fields. The
+/// same value as `queue`'s `CLAIM_ANSWER_LIMIT`. Tonic's encode default is
+/// unbounded; it is stated here so a tonic change cannot move it.
+pub const CLAIM_ANSWER_LIMIT: usize = CLAIM_BATCH_MAX * (PAYLOAD_BOUND + ENVELOPE) + ENVELOPE;
+
 pub struct QueueDb {
     pub(crate) pool: MySqlPool,
     pub(crate) bounds: Bounds,
@@ -53,6 +79,14 @@ pub struct QueueDb {
 }
 
 impl QueueDb {
+    /// The gRPC service for this handler: the ONE place the message limits
+    /// are set, so `main` and the tests serve the same thing.
+    pub fn into_server(self) -> QueueDbServiceServer<Self> {
+        QueueDbServiceServer::new(self)
+            .max_decoding_message_size(REQUEST_DECODE_LIMIT)
+            .max_encoding_message_size(CLAIM_ANSWER_LIMIT)
+    }
+
     pub fn new(pool: MySqlPool, bounds: Bounds) -> Self {
         Self {
             pool,

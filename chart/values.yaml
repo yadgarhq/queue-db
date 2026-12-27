@@ -18,12 +18,26 @@ replicaCount: 2
 # pod with no request is BestEffort and evicted first (D68). Memory has a limit;
 # CPU deliberately does not — throttling a latency-bound service is the opposite
 # of what scaling out is for.
+#
+# THE MEMORY LIMIT IS SIZED FOR THE LARGEST MESSAGES (#1262). A job's payload
+# is up to 4,194,304 bytes (plan "Schema"), so one job with its envelope is
+# 4,259,840 bytes. The estimates below count 2 copies of a claim answer (the
+# rows and the structs, then the encode buffer) and 4 copies of an enqueue
+# request (the decode buffer, the prost copy, the bound parameter, the packet):
+#   - one `ClaimWrites` at `write`'s default drain.batch of 20:
+#     20 x 4,259,840 + 65,536 = 85,262,336 bytes (81 MiB), held 2x = 163 MiB;
+#   - one `EnqueueWrite` at the bound: 4,259,840 x 4 = 16 MiB;
+#   - the process itself: about 40 MiB.
+# Two `write` replicas claiming at once plus 8 enqueues in flight is
+# 2 x 163 + 8 x 16 + 40 = 494 MiB, which 512Mi holds. A claim at the batch
+# maximum of 100 is 407 MiB per copy and is NOT covered: raise the limit
+# before `drain.batch` goes above 20.
 resources:
   requests:
     cpu: 50m
     memory: 64Mi
   limits:
-    memory: 256Mi
+    memory: 512Mi
 
 # D80: the platform is a deployment choice, so every number the binary needs is
 # a value here rather than a default only a fork can reach. These four were
