@@ -38,8 +38,9 @@ use yadgar_dial::Deadline;
 
 use super::handlers::{duplicate, in_txn, outside_txn, Fail};
 use super::notice::{self, Refusal, GAVE_UP};
-use super::{gauges, Hooks, QueueDb};
+use super::{Hooks, QueueDb};
 use crate::boot::Bounds;
+use crate::gauges;
 use crate::pb::yadgar::common::v1::{Idempotency, Scope};
 use crate::pb::yadgar::queue::v1::*;
 

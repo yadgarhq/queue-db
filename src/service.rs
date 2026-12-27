@@ -6,7 +6,7 @@
 //! [`handlers`] holds the generated trait's implementation and the one
 //! transaction shape every RPC runs (READ COMMITTED, the ADR-1616 deadlock
 //! budget, the ADR-1019 deadline). Stage QU4 serves `DeliverNotices` in
-//! [`deliver`], and the four queue gauges in [`gauges`].
+//! [`deliver`]; the four queue gauges are in [`crate::gauges`].
 //! `ClaimNotices`, `AckNotices` and `PublishNotice` stay `UNIMPLEMENTED` in
 //! slice 1 (ADR-1701: a notice is acknowledged on attach, and a settle is its
 //! only producer).
@@ -32,7 +32,6 @@ use crate::boot::Bounds;
 use crate::pb::yadgar::common::v1::Scope;
 
 pub mod deliver;
-pub mod gauges;
 pub mod handlers;
 pub mod intake;
 pub mod notice;

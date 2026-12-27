@@ -121,7 +121,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-# `tests/queue_metrics.rs` renders the counter and the gauges through the SAME
+# `tests/gauges.rs` renders the counter and the gauges through the SAME
 # exporter `yadgar-telemetry` installs (0.19, already in the lock file), as a
 # thread-local recorder per test, so a test reads exactly the text a scrape
 # reads.

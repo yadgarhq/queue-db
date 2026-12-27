@@ -148,6 +148,17 @@ impl Drop for TempPem {
 /// client-auth mode `client_auth` (`required` or `optional`). Returns the
 /// port and the files the listener reads.
 pub async fn serve_tls(test: &str, pki: &Pki, client_auth: &str) -> (u16, [TempPem; 3]) {
+    serve_tls_with(test, pki, client_auth, service()).await
+}
+
+/// [`serve_tls`] around a stated `QueueDb`, for a test that needs a real
+/// engine behind the handler (QU4 criterion 13 through the handler).
+pub async fn serve_tls_with(
+    test: &str,
+    pki: &Pki,
+    client_auth: &str,
+    db: QueueDb,
+) -> (u16, [TempPem; 3]) {
     let cert = TempPem::new(test, "cert", &pki.cert_pem);
     let key = TempPem::new(test, "key", &pki.key_pem);
     let ca = TempPem::new(test, "ca", &pki.issuer.pem());
@@ -174,7 +185,7 @@ pub async fn serve_tls(test: &str, pki: &Pki, client_auth: &str) -> (u16, [TempP
     let port = listener.local_addr().unwrap().port();
     let router = boot::server(Some(&tls), &limits())
         .unwrap()
-        .add_service(QueueDbServiceServer::new(service()));
+        .add_service(QueueDbServiceServer::new(db));
     tokio::spawn(async move {
         let _ = router
             .serve_with_incoming(TcpListenerStream::new(listener))
@@ -289,4 +300,24 @@ pub async fn every_rpc(ch: &Channel) -> Vec<(&'static str, (Code, String))> {
             .await,
         ),
     ]
+}
+
+/// `DeliverNotices` with a `grpc-timeout` of `timeout` (none when `None`):
+/// the notices answered, or the code and message refused.
+pub async fn deliver_within(
+    channel: &Channel,
+    request: DeliverNoticesRequest,
+    timeout: Option<Duration>,
+) -> Result<Vec<Notice>, (Code, String)> {
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
+    grpc.ready().await.expect("ready");
+    let path = PathAndQuery::try_from(format!("{PACKAGE_SERVICE}/DeliverNotices")).expect("path");
+    let mut req = Request::new(request);
+    if let Some(t) = timeout {
+        req.set_timeout(t);
+    }
+    grpc.unary::<_, DeliverNoticesResponse, _>(req, path, ProstCodec::default())
+        .await
+        .map(|r| r.into_inner().notices)
+        .map_err(|s| (s.code(), s.message().to_string()))
 }

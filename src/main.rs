@@ -20,8 +20,8 @@ use yadgar_store::pool::PoolConfig;
 use yadgar_store::{migrate, probe};
 
 use yadgar_queue_db::pb::yadgar::queue::v1::queue_db_service_server::QueueDbServiceServer;
-use yadgar_queue_db::service::{gauges, QueueDb};
-use yadgar_queue_db::{boot, rotate, schema};
+use yadgar_queue_db::service::QueueDb;
+use yadgar_queue_db::{boot, gauges, rotate, schema};
 
 /// What this module needs of its engine (D69). Addressed, not ranked — so no
 /// vector search and no full-text (D10). Requiring either would make this module
