@@ -335,7 +335,7 @@ database:
 
 # THE OTHER TRANSPORT THIS POD HAS, and the one `database.sslMode` says nothing
 # about. `sslMode` decides how this pod reaches its ENGINE; this decides what
-# `queue` gets when it reaches this pod. That hop carries every queue body and
+# `queue` gets when it reaches this pod. That hop carries every job and notice body and
 # every scope, and on a flat pod network it is readable by anyone on the network.
 #
 # PATHS AND A FLAG, NEVER AN ISSUER-SPECIFIC RESOURCE (D80). The chart names a
@@ -359,8 +359,8 @@ tls:
   # TLS is on. `optional` and `required` verify a caller's certificate against
   # `tls.clientCaSecret` / `tls.clientCaSecretKey` and need `tls.enabled: true`.
   #
-  # THE CUT-OVER ITSELF IS STILL A SEPARATE, REVERTIBLE CHOICE. `queue` can
-  # already dial this pod over TLS and does not by default, so turning this on
+  # THE CUT-OVER ITSELF IS STILL A SEPARATE, REVERTIBLE CHOICE. `queue`
+  # dials this pod over TLS only when its own chart says so, so turning this on
   # alone breaks the hop rather than securing it: the two flags move together,
   # once certificates exist. The same discipline the attestation cut-over used.
   #
@@ -409,6 +409,29 @@ tls:
 # `templates/render-checks.yaml` refuses a keepalive timeout that is not below
 # its interval, which no schema can express. `tests/chart_server_limits.rs`
 # pins every number here against the library's own range constants.
+# THE INTAKE BOUNDS (stage QU2; plans/the-queue-module.md, "Request bounds").
+# Rendered as INTAKE_MAX_JOBS, INTAKE_PER_PROJECT_MAX_JOBS and
+# INTAKE_PER_PROJECT_MAX_BYTES. The binary has no default for any of them and
+# refuses 0. From QU3, `EnqueueWrite` answers RESOURCE_EXHAUSTED, naming the
+# bound, when the table holds `maxJobs` jobs, or a project holds
+# `perProjectMaxJobs` jobs or `perProjectMaxBytes` payload bytes. The counts
+# take no lock, so a burst can pass a bound by the number of concurrent
+# enqueues.
+intake:
+  maxJobs: 100000
+  perProjectMaxJobs: 1000
+  perProjectMaxBytes: 67108864
+
+# THE NOTICE BOUNDS (stage QU2). Rendered as NOTICES_PER_PROJECT_CAP and
+# NOTICES_ORIGIN_WINDOW_SECONDS, no default in the binary, 0 refused. At
+# `perProjectCap` pending notices a project's similar refusals collapse into
+# one notice (D47). A notice stays in ORIGIN stage, deliverable only to the
+# instance that made the write, for `originWindowSeconds`. There is no lease
+# knob: a notice is acknowledged when the gateway attaches it (ADR-1701 QQ4).
+notices:
+  perProjectCap: 100
+  originWindowSeconds: 600
+
 server:
   limits:
     # HTTP/2 streams one connection may have open at once. Rendered as

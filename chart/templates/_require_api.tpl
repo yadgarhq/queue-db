@@ -17,7 +17,7 @@ with. The measurement behind this paragraph is recorded in LEDGER TASK 1063, whi
 also carries the obligation on the parent's suite at the plan's step 9: the only
 place distinctness can be asserted, and not yet written. So a reader today follows
 this pointer and lands somewhere real, and a reader after step 9 finds the suite
-where the queue said it would be.
+where the plan said it would be.
 
 THE MEASUREMENT IS NOT RESTATED HERE, and that is the rule rather than an omission.
 A version-pinned measurement written into a comment is a claim no suite re-runs, so

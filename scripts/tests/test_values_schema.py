@@ -828,6 +828,13 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "server.limits.keepaliveTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 600},
     "server.limits.maxHeaderListBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576},
     "server.limits.maxConnectionAgeSeconds": {"type": "integer", "minimum": 1, "maximum": 86400},
+    # The intake and notice bounds (queue QU2, plans/the-queue-module.md
+    # criterion 6): schema-required integers of at least 1, no maximum.
+    "intake.maxJobs": {"type": "integer", "minimum": 1},
+    "intake.perProjectMaxJobs": {"type": "integer", "minimum": 1},
+    "intake.perProjectMaxBytes": {"type": "integer", "minimum": 1},
+    "notices.perProjectCap": {"type": "integer", "minimum": 1},
+    "notices.originWindowSeconds": {"type": "integer", "minimum": 1},
 }
 
 # The `server` block has ONE shape in all three -db charts (ADR-1006, yaadgaar
@@ -835,7 +842,7 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
 # `server.limits` are `type: object`. project-db shipped it first; iam-db and
 # queue-db joined on purpose, so the three census tables agree.
 BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
-    "": {"required": ["server"]},
+    "": {"required": ["server", "intake", "notices"]},
     "database": {
         "type": "object",
         "required": [
@@ -853,6 +860,12 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
         ],
     },
     "server": {"type": "object", "required": ["limits"]},
+    # Queue QU2: the root requires both blocks, and each requires its leaves.
+    "intake": {
+        "type": "object",
+        "required": ["maxJobs", "perProjectMaxJobs", "perProjectMaxBytes"],
+    },
+    "notices": {"type": "object", "required": ["perProjectCap", "originWindowSeconds"]},
     "server.limits": {
         "type": "object",
         "required": [

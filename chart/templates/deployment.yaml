@@ -279,6 +279,19 @@ spec:
             # binary; values.yaml carries the bound and its arithmetic.
             - name: DB_MIGRATION_LOCK_TIMEOUT_SECONDS
               value: {{ .Values.database.migrationLockTimeoutSeconds | int64 | quote }}
+            # THE INTAKE AND NOTICE BOUNDS (stage QU2, plan "Request bounds").
+            # The binary reads all five with no default and refuses 0;
+            # `values.schema.json` requires each as an integer of at least 1.
+            - name: INTAKE_MAX_JOBS
+              value: {{ .Values.intake.maxJobs | int64 | quote }}
+            - name: INTAKE_PER_PROJECT_MAX_JOBS
+              value: {{ .Values.intake.perProjectMaxJobs | int64 | quote }}
+            - name: INTAKE_PER_PROJECT_MAX_BYTES
+              value: {{ .Values.intake.perProjectMaxBytes | int64 | quote }}
+            - name: NOTICES_PER_PROJECT_CAP
+              value: {{ .Values.notices.perProjectCap | int64 | quote }}
+            - name: NOTICES_ORIGIN_WINDOW_SECONDS
+              value: {{ .Values.notices.originWindowSeconds | int64 | quote }}
             # THE NUMBER THE AUTOSCALER MAY REACH, not the number running now.
             # It is the multiplier in the headroom check above, so wiring
             # replicaCount while KEDA scales to autoscaling.maxReplicas would
@@ -520,7 +533,7 @@ spec:
             # open until probe-and-migrate have finished, so failing repeatedly
             # before that is the intended state rather than a regression. That
             # clause is true HERE and only here — this service owns an engine.
-            # `gateway`, `iam` and `queue` own none and say so in their own crate
+            # `gateway`, `iam` and `task` own none and say so in their own crate
             # docs; their charts state the sub-second reason instead.
             #
             # WHAT THIS DOES NOT FIX: a wedged process that keeps its socket open
