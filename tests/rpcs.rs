@@ -1,5 +1,9 @@
-//! Every RPC of `QueueDbService` answers `UNIMPLEMENTED` to `queue`'s leaf
-//! (stage QU2, criterion 3). QU3 and QU4 replace the stubs one by one.
+//! What each RPC of `QueueDbService` answers to `queue`'s leaf. Through QU2
+//! every RPC answered `UNIMPLEMENTED` (stage QU2, criterion 3). QU3 serves
+//! `EnqueueWrite`, `ClaimWrites` and `SettleWrites`: each refuses an empty
+//! request as `INVALID_ARGUMENT` before it takes a connection, which proves
+//! the handler is wired without an engine. `DeliverNotices` waits for QU4,
+//! and the three ADR-1701 RPCs stay `UNIMPLEMENTED`.
 //!
 //! The server under test is the generated `QueueDbServiceServer` around
 //! `QueueDb`, the same pair `main` serves, through `boot::server` under
@@ -15,13 +19,15 @@ use tonic::Code;
 use yadgar_queue_db::pb::yadgar::queue::v1::{ClaimNoticesRequest, ClaimNoticesResponse};
 use yadgar_queue_db::service::CALLER;
 
-/// What each stub's message must name: the stage that serves it, or, for the
-/// three shipped notice RPCs no slice-1 stage serves, ADR-1701.
-fn names(method: &str) -> &'static str {
+/// What each RPC answers to an empty request, and what its message names: the
+/// stage that serves it, ADR-1701, or (for a served RPC) the field it refuses.
+fn expected(method: &str) -> (Code, &'static str) {
     match method {
-        "EnqueueWrite" | "ClaimWrites" | "SettleWrites" => "stage QU3",
-        "DeliverNotices" => "stage QU4",
-        "ClaimNotices" | "AckNotices" | "PublishNotice" => "ADR-1701",
+        "EnqueueWrite" => (Code::InvalidArgument, "target"),
+        "ClaimWrites" => (Code::InvalidArgument, "limit"),
+        "SettleWrites" => (Code::InvalidArgument, "claim_id"),
+        "DeliverNotices" => (Code::Unimplemented, "stage QU4"),
+        "ClaimNotices" | "AckNotices" | "PublishNotice" => (Code::Unimplemented, "ADR-1701"),
         other => panic!("{other} is not a QueueDbService RPC"),
     }
 }
@@ -32,19 +38,22 @@ fn the_admitted_caller_is_named_queue_caller() {
 }
 
 #[tokio::test]
-async fn all_seven_rpcs_answer_unimplemented_to_queue() {
+async fn each_rpc_answers_queue_as_its_stage_serves_it() {
     let pki = Pki::new();
     let (port, _files) = serve_tls("rpcs-admitted", &pki, "required").await;
     let ch = dial(port, &pki, Some(pki.client(CALLER))).await;
     let answers = every_rpc(&ch).await;
     assert_eq!(answers.len(), 7, "QueueDbService declares seven RPCs");
     for (method, (code, message)) in answers {
-        assert_eq!(code, Code::Unimplemented, "{method}: {message}");
-        let why = names(method);
+        let (want, why) = expected(method);
+        assert_eq!(code, want, "{method}: {message}");
         assert!(
-            message.contains(method) && message.contains(why),
-            "{method}: the refusal names the method and {why}: {message}"
+            message.contains(why),
+            "{method}: the answer names {why}: {message}"
         );
+        if want == Code::Unimplemented {
+            assert!(message.contains(method), "{method}: {message}");
+        }
     }
 }
 

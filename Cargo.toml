@@ -99,7 +99,13 @@ sqlx = { version = "0.9", default-features = false, features = [
 # calls, and those are `yadgar-lifecycle`'s now — that crate declares the feature
 # it needs. Cargo features are additive, so the built tree is unchanged; what is
 # removed is a manifest line claiming this crate handles signals itself.
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+# `yadgar_dial::Deadline` bounds the pool wait by the caller's `grpc-timeout`
+# (ADR-1019; yadgarhq/tag-db's `src/txn.rs` is the pattern), and the deadlock
+# retry stops inside DEADLINE_MARGIN. A dev dependency through QU2, when every
+# RPC answered UNIMPLEMENTED; QU3's handlers make it a normal one.
+# `tests/chart_request_deadline.rs` still reads `min_request_timeout()` from it.
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
@@ -112,13 +118,8 @@ tonic-prost-build = "0.14"
 # intake and notice bounds to `required`, `integer` and `minimum` 1. Already
 # in the lock file by way of sqlx's `json` feature.
 serde_json = "1"
-# `tests/chart_request_deadline.rs` reads `min_request_timeout()`, the lowest
-# request timeout a caller can set. A DEV dependency while every RPC answers
-# UNIMPLEMENTED (stage QU2). QU3's first real handler makes it a normal one:
-# `yadgar_dial::Deadline` bounds the pool wait by the caller's `grpc-timeout`
-# (ADR-1019; yadgarhq/tag-db's `src/txn.rs` is the pattern).
-yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# `sync` for the `Barrier` the QU3 race tests release their racers behind.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 # `tests/serve_tls.rs` proves the serving transport with REAL handshakes, so it
 # needs a gRPC CLIENT to handshake with — which the shipped binary has no use
 # for, since this module only ever answers. A dev-dependency's features do not
