@@ -19,7 +19,6 @@ use yadgar_store::migrate::LockOptions;
 use yadgar_store::pool::PoolConfig;
 use yadgar_store::{migrate, probe};
 
-use yadgar_queue_db::pb::yadgar::queue::v1::queue_db_service_server::QueueDbServiceServer;
 use yadgar_queue_db::service::QueueDb;
 use yadgar_queue_db::{boot, gauges, rotate, schema};
 
@@ -174,10 +173,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
     let serving = tokio::spawn(
         server
-            .add_service(QueueDbServiceServer::new(QueueDb::new(
-                pool.clone(),
-                bounds,
-            )))
+            .add_service(QueueDb::new(pool.clone(), bounds).into_server())
             .serve_with_shutdown(addr, async {
                 let _ = stop_requested.await;
             }),

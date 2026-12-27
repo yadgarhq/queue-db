@@ -27,7 +27,6 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity
 use tonic::{Code, Request};
 use tonic_prost::ProstCodec;
 use yadgar_queue_db::boot;
-use yadgar_queue_db::pb::yadgar::queue::v1::queue_db_service_server::QueueDbServiceServer;
 use yadgar_queue_db::pb::yadgar::queue::v1::*;
 use yadgar_queue_db::service::QueueDb;
 
@@ -185,7 +184,7 @@ pub async fn serve_tls_with(
     let port = listener.local_addr().unwrap().port();
     let router = boot::server(Some(&tls), &limits())
         .unwrap()
-        .add_service(QueueDbServiceServer::new(db));
+        .add_service(db.into_server());
     tokio::spawn(async move {
         let _ = router
             .serve_with_incoming(TcpListenerStream::new(listener))
@@ -210,7 +209,7 @@ pub async fn serve_cleartext() -> Channel {
     let addr = listener.local_addr().unwrap();
     let router = boot::server(None, &limits())
         .unwrap()
-        .add_service(QueueDbServiceServer::new(service()));
+        .add_service(service().into_server());
     tokio::spawn(async move {
         let _ = router
             .serve_with_incoming(TcpListenerStream::new(listener))
