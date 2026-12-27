@@ -78,6 +78,13 @@ impl World {
     /// A fresh database named `name`, migrated to head through the same
     /// `migrate::apply` call `main` makes.
     pub async fn fresh(name: &str) -> Self {
+        Self::fresh_with(name, shipped_bounds()).await
+    }
+
+    /// [`World::fresh`] with stated intake and notice bounds, for the QU3
+    /// criteria that set a bound low (`intake.perProjectMaxJobs` 2,
+    /// `notices.perProjectCap` 2).
+    pub async fn fresh_with(name: &str, bounds: yadgar_queue_db::boot::Bounds) -> Self {
         assert_test_db_name(name);
         let mut root = sqlx::MySqlConnection::connect(&dsn())
             .await
@@ -102,7 +109,7 @@ impl World {
                 .await
                 .expect("migrate");
         Self {
-            db: QueueDb::new(pool.clone(), shipped_bounds()),
+            db: QueueDb::new(pool.clone(), bounds),
             pool,
             applied,
         }
@@ -580,3 +587,7 @@ fn pump(stream: impl Read, mut send: impl FnMut(String) -> bool) {
         }
     }
 }
+
+// ══════════════════════════════════════════════════════════════════════════
+// QU3: request builders and row reads for the intake, claim and settle tests.
+pub mod queue;

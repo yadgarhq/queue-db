@@ -6,9 +6,8 @@
 //! connection of its own.
 //!
 //! Stage QU2 of `plans/the-queue-module.md` built boot, TLS, the caller gate
-//! and the schema. Every RPC answers `UNIMPLEMENTED`: QU3 serves
-//! `EnqueueWrite`, `ClaimWrites` and `SettleWrites`; QU4 serves
-//! `DeliverNotices`. `ClaimNotices`, `AckNotices` and `PublishNotice` stay
+//! and the schema. QU3 serves `EnqueueWrite`, `ClaimWrites` and
+//! `SettleWrites`; QU4 serves `DeliverNotices`. `ClaimNotices`, `AckNotices` and `PublishNotice` stay
 //! `UNIMPLEMENTED` in slice 1 (ADR-1701).
 
 #![forbid(unsafe_code)]

@@ -19,10 +19,15 @@ not SQL dialects), D69 (the probe), D70 (how the protos get here).
 `PublishNotice`, `EnqueueWrite`, `ClaimWrites`, `SettleWrites` and
 `DeliverNotices`.
 
-**At stage QU2 every RPC answers `UNIMPLEMENTED`.** QU3 serves
-`EnqueueWrite`, `ClaimWrites` and `SettleWrites`. QU4 serves
-`DeliverNotices`. `ClaimNotices`, `AckNotices` and `PublishNotice` stay
-`UNIMPLEMENTED` in slice 1 (ADR-1701).
+**Stage QU3 serves the intake.** `EnqueueWrite` stores a job (a replay of
+its key answers the stored id; a different fingerprint is refused).
+`ClaimWrites` turns jobs past their attempts into `GAVE_UP` notices, claims a
+suspect alone, or else claims a batch. `SettleWrites` deletes, retries or
+defers each job, and writes a refusal's notice in the same transaction,
+collapsing at `notices.perProjectCap`. Every transaction runs at READ
+COMMITTED; 1213 runs it again up to three times, then `UNAVAILABLE`; 1205 is
+`UNAVAILABLE` (ADR-1616). QU4 serves `DeliverNotices`. `ClaimNotices`,
+`AckNotices` and `PublishNotice` stay `UNIMPLEMENTED` in slice 1 (ADR-1701).
 
 **Only `queue` is admitted.** Every RPC reads the common name on the client
 certificate the listener verified, and answers `PERMISSION_DENIED` unless it

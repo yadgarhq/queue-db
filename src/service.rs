@@ -1,11 +1,14 @@
 //! `QueueDbService`: the RPC surface, its caller gate and its instrumentation.
 //!
-//! STAGE QU2: EVERY RPC ANSWERS `UNIMPLEMENTED` (`plans/the-queue-module.md`).
-//! Each handler still starts a `Call` (D67), so the stub is observed like the
-//! RPC that replaces it. QU3 serves `EnqueueWrite`, `ClaimWrites` and
-//! `SettleWrites`; QU4 serves `DeliverNotices`. `ClaimNotices`, `AckNotices`
-//! and `PublishNotice` stay `UNIMPLEMENTED` in slice 1 (ADR-1701: a notice is
-//! acknowledged on attach, and a settle is its only producer).
+//! STAGE QU3 SERVES THE INTAKE (`plans/the-queue-module.md`): `EnqueueWrite`
+//! and `ClaimWrites` in [`intake`], `SettleWrites` in [`settle`], and the
+//! notice insert and collapse that a settle and a reap share in [`notice`].
+//! [`handlers`] holds the generated trait's implementation and the one
+//! transaction shape every RPC runs (READ COMMITTED, the ADR-1616 deadlock
+//! budget, the ADR-1019 deadline). QU4 serves `DeliverNotices`.
+//! `ClaimNotices`, `AckNotices` and `PublishNotice` stay `UNIMPLEMENTED` in
+//! slice 1 (ADR-1701: a notice is acknowledged on attach, and a settle is its
+//! only producer).
 //!
 //! THE CALLER GATE RUNS FIRST, INSIDE THE CALL. "At `queue-db`, only `queue`"
 //! (plan, "Who can write a job, and who can apply one"). mTLS says "one of
@@ -16,18 +19,21 @@
 //! The refusal is observed like any other answer, and it comes before the
 //! stage's body, so a refused call reaches no table.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+use std::sync::{Arc, Mutex};
+
 use sqlx::MySqlPool;
-use tonic::{Request, Response, Status};
-use yadgar_lifecycle::serve_tls::caller_common_name;
+use tonic::Status;
 use yadgar_telemetry::estimator::Class;
-use yadgar_telemetry::grpc::status_name;
-use yadgar_telemetry::observe::{Call, Outcome};
-use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
+use yadgar_telemetry::observe::Outcome;
 
 use crate::boot::Bounds;
 use crate::pb::yadgar::common::v1::Scope;
-use crate::pb::yadgar::queue::v1::queue_db_service_server::QueueDbService;
-use crate::pb::yadgar::queue::v1::*;
+
+pub mod handlers;
+pub mod intake;
+pub mod notice;
+pub mod settle;
 
 /// This service's name, on every telemetry record and on the rotation watcher's
 /// gauges. ONE spelling, because a dashboard selects on it.
@@ -41,22 +47,62 @@ pub const CALLER: &str = "queue-caller";
 pub struct QueueDb {
     pub(crate) pool: MySqlPool,
     pub(crate) bounds: Bounds,
+    pub(crate) hooks: Arc<Hooks>,
 }
 
 impl QueueDb {
     pub fn new(pool: MySqlPool, bounds: Bounds) -> Self {
-        Self { pool, bounds }
+        Self {
+            pool,
+            bounds,
+            hooks: Arc::default(),
+        }
     }
 
-    /// The pool every RPC runs its one transaction on (D5), from QU3 on.
+    /// The pool every RPC runs its transactions on (D5).
     pub fn pool(&self) -> &MySqlPool {
         &self.pool
     }
 
-    /// The intake and notice bounds read at boot, which QU3 enforces.
+    /// The intake and notice bounds read at boot.
     pub fn bounds(&self) -> &Bounds {
         &self.bounds
     }
+
+    /// The test seams of QU3's criteria. See [`Hooks`].
+    pub fn hooks(&self) -> &Hooks {
+        &self.hooks
+    }
+}
+
+/// The seams QU3's criteria name as "a test hook".
+///
+/// COMPILED INTO THE SHIPPED BINARY, NOT BEHIND A CARGO FEATURE. The shared CI
+/// runs `cargo test --no-default-features` beside `--all-features` once a
+/// crate declares a feature, and audits what each run executed; a feature
+/// would add a second build of this crate for these fields. Nothing in `main`
+/// sets a hook. In a deployment `deadlock_retries` is a live counter (one
+/// atomic add per 1213 retry), and every other field only reads its default:
+/// false, 0, false. `notice_updates` records nothing unless a test sets
+/// `record_notice_updates`, so it cannot grow in a running service.
+#[derive(Debug, Default)]
+pub struct Hooks {
+    /// How many times a transaction ran again after error 1213 (ADR-1616).
+    /// The race criteria assert it stays 0: the lock order holds.
+    pub deadlock_retries: AtomicU32,
+    /// When set, a `REFUSED` settle fails after its notice write and before
+    /// its delete, so the criterion sees that both roll back together.
+    pub fail_refused_delete: AtomicBool,
+    /// When above 0, the batch claim sleeps this many milliseconds inside its
+    /// transaction, after its `UPDATE`, so the criterion can enqueue while the
+    /// claim holds its locks.
+    pub hold_claim_after_update_ms: AtomicU64,
+    /// When set, each collapse records the `seq` it updated in
+    /// `notice_updates`.
+    pub record_notice_updates: AtomicBool,
+    /// The `seq` of each notice a collapse updated, in the order updated,
+    /// while `record_notice_updates` is set.
+    pub notice_updates: Mutex<Vec<u64>>,
 }
 
 /// Admit [`CALLER`] and refuse every other name, and no name at all.
@@ -79,7 +125,7 @@ pub fn admit(caller: Option<&str>) -> Result<(), Status> {
 ///
 /// Empty strings when the scope is absent: telemetry must never be the thing
 /// that fails a request (D67).
-fn tel_scope(scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
+pub(crate) fn tel_scope(scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
     let field = |f: fn(&Scope) -> &String| scope.as_ref().map(f).cloned().unwrap_or_default();
     yadgar_telemetry::observe::Scope {
         request_id: field(|s| &s.request_id),
@@ -89,9 +135,8 @@ fn tel_scope(scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
     }
 }
 
-/// What a handler records on success. No stub succeeds; the RPCs that replace
-/// them keep this shape.
-fn envelope<T: prost::Message + std::fmt::Debug>(response: &T) -> Outcome {
+/// What a handler records on success.
+pub(crate) fn envelope<T: prost::Message + std::fmt::Debug>(response: &T) -> Outcome {
     Outcome {
         status: "OK",
         payload: format!("{response:?}"),
@@ -116,142 +161,4 @@ pub fn not_in_slice_1<T>(rpc: &str) -> Result<T, Status> {
         "{rpc} is not served in slice 1 (ADR-1701): a notice is acknowledged when the gateway \
          attaches it, DeliverNotices deletes it, and a settle is the only producer of a notice"
     )))
-}
-
-#[tonic::async_trait]
-impl QueueDbService for QueueDb {
-    async fn claim_notices(
-        &self,
-        request: Request<ClaimNoticesRequest>,
-    ) -> Result<Response<ClaimNoticesResponse>, Status> {
-        let caller = caller_common_name(&request);
-        let req = request.into_inner();
-        let call = Call::start(SERVICE, "ClaimNotices", Kind::Write, tel_scope(&req.scope));
-        call.run(
-            async move {
-                admit(caller.as_deref())?;
-                not_in_slice_1("ClaimNotices")
-            },
-            envelope,
-            status_name,
-        )
-        .await
-        .map(Response::new)
-    }
-
-    async fn ack_notices(
-        &self,
-        request: Request<AckNoticesRequest>,
-    ) -> Result<Response<AckNoticesResponse>, Status> {
-        let caller = caller_common_name(&request);
-        let req = request.into_inner();
-        let call = Call::start(SERVICE, "AckNotices", Kind::Write, tel_scope(&req.scope));
-        call.run(
-            async move {
-                admit(caller.as_deref())?;
-                not_in_slice_1("AckNotices")
-            },
-            envelope,
-            status_name,
-        )
-        .await
-        .map(Response::new)
-    }
-
-    async fn publish_notice(
-        &self,
-        request: Request<PublishNoticeRequest>,
-    ) -> Result<Response<PublishNoticeResponse>, Status> {
-        let caller = caller_common_name(&request);
-        let call = Call::start(SERVICE, "PublishNotice", Kind::Write, tel_scope(&None));
-        call.run(
-            async move {
-                admit(caller.as_deref())?;
-                not_in_slice_1("PublishNotice")
-            },
-            envelope,
-            status_name,
-        )
-        .await
-        .map(Response::new)
-    }
-
-    async fn enqueue_write(
-        &self,
-        request: Request<EnqueueWriteRequest>,
-    ) -> Result<Response<EnqueueWriteResponse>, Status> {
-        let caller = caller_common_name(&request);
-        let req = request.into_inner();
-        let call = Call::start(SERVICE, "EnqueueWrite", Kind::Write, tel_scope(&req.scope));
-        call.run(
-            async move {
-                admit(caller.as_deref())?;
-                not_yet("EnqueueWrite", "QU3")
-            },
-            envelope,
-            status_name,
-        )
-        .await
-        .map(Response::new)
-    }
-
-    async fn claim_writes(
-        &self,
-        request: Request<ClaimWritesRequest>,
-    ) -> Result<Response<ClaimWritesResponse>, Status> {
-        let caller = caller_common_name(&request);
-        let call = Call::start(SERVICE, "ClaimWrites", Kind::Write, tel_scope(&None));
-        call.run(
-            async move {
-                admit(caller.as_deref())?;
-                not_yet("ClaimWrites", "QU3")
-            },
-            envelope,
-            status_name,
-        )
-        .await
-        .map(Response::new)
-    }
-
-    async fn settle_writes(
-        &self,
-        request: Request<SettleWritesRequest>,
-    ) -> Result<Response<SettleWritesResponse>, Status> {
-        let caller = caller_common_name(&request);
-        let call = Call::start(SERVICE, "SettleWrites", Kind::Write, tel_scope(&None));
-        call.run(
-            async move {
-                admit(caller.as_deref())?;
-                not_yet("SettleWrites", "QU3")
-            },
-            envelope,
-            status_name,
-        )
-        .await
-        .map(Response::new)
-    }
-
-    async fn deliver_notices(
-        &self,
-        request: Request<DeliverNoticesRequest>,
-    ) -> Result<Response<DeliverNoticesResponse>, Status> {
-        let caller = caller_common_name(&request);
-        let req = request.into_inner();
-        let call = Call::start(
-            SERVICE,
-            "DeliverNotices",
-            Kind::Write,
-            tel_scope(&req.scope),
-        );
-        call.run(
-            async move {
-                admit(caller.as_deref())?;
-                not_yet("DeliverNotices", "QU4")
-            },
-            envelope,
-            status_name,
-        )
-        .await
-        .map(Response::new)
-    }
 }
