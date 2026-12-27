@@ -1,118 +1,43 @@
 # queue-db
 
-**This is `yadgarhq/module-template-db`, a GitHub template repository.** It
-holds the queue of a **`-db` twin**: the only writer of its store. It has
-boot (probe, migrate, then listen, D69), required knobs, serving TLS, the drain
-on SIGTERM, the certificate rotation watch, and a chart with its MariaDB. It
-holds no domain code, no migration, and serves no RPC. Its twin, the queue
-of a logic module, is
-[`yadgarhq/module-template`](https://github.com/yadgarhq/module-template). It
-is copied from `yadgarhq/task-db`, with task-db's domain code removed
-(ADR-1617).
+The `-db` twin of `queue` (ADR-1617, ADR-1705). queue-db is the only writer
+of the queue store: the write intake, where an accepted asynchronous write
+waits as a job until `write` applies it, and the pending notices that report
+a refused write (ADR-1701, ADR-1704). Only `queue` calls it (ADR-0610,
+ADR-0613).
 
-Decisions in [`yadgarhq/docs`](https://github.com/yadgarhq/docs): D4 (the twin as
-connection concentrator), D5 (one call, one transaction), D7 (capabilities, not
-SQL dialects), D69 (the probe), D70 (how the protos get here).
+Decisions in [`yadgarhq/docs`](https://github.com/yadgarhq/docs): stage QU2 of
+`plans/the-queue-module.md`; ADR-1701 to ADR-1704 (the rulings), ADR-1705
+(the ADR-0574 confirmation), ADR-1616 (deadlock retry); D4 (the twin as
+connection concentrator), D5 (one call, one transaction), D7 (capabilities,
+not SQL dialects), D69 (the probe), D70 (how the protos get here).
 
-## Create a module from this template
+## The service
 
-The estate's modules come in twins (D4). A logic module comes from
-[`yadgarhq/module-template`](https://github.com/yadgarhq/module-template), and
-its `-db` comes from
-[`yadgarhq/module-template-db`](https://github.com/yadgarhq/module-template-db)
-(ADR-1617). A logic module with no store (for example `llm`) uses only the
-first template.
+`yadgar.queue.v1.QueueDbService`, vendored from `yadgarhq/proto` at the tag in
+`PROTO_VERSION`. It declares seven RPCs: `ClaimNotices`, `AckNotices`,
+`PublishNotice`, `EnqueueWrite`, `ClaimWrites`, `SettleWrites` and
+`DeliverNotices`.
 
-### 1. Create the repositories
+**At stage QU2 every RPC answers `UNIMPLEMENTED`.** QU3 serves
+`EnqueueWrite`, `ClaimWrites` and `SettleWrites`. QU4 serves
+`DeliverNotices`. `ClaimNotices`, `AckNotices` and `PublishNotice` stay
+`UNIMPLEMENTED` in slice 1 (ADR-1701).
 
-```bash
-gh repo create yadgarhq/<module>    --public --template yadgarhq/module-template
-gh repo create yadgarhq/<module>-db --public --template yadgarhq/module-template-db
-```
+**Only `queue` is admitted.** Every RPC reads the common name on the client
+certificate the listener verified, and answers `PERMISSION_DENIED` unless it
+is `queue-caller`. A call with no client-certificate name (cleartext, or a
+TLS client that presented no certificate) is refused too.
 
-Clone each one into `/tmp`, then install its hooks before the first edit:
+## The schema
 
-```bash
-git clone git@github.com:yadgarhq/<module>.git /tmp/<module> && cd /tmp/<module>
-pre-commit install --install-hooks
-```
+Two tables, one migration each, appended and never edited
+(`src/schema.rs`; `tests/migrations_frozen.rs` holds each digest):
 
-### 2. Rename the queue token
-
-The word `queue` is the placeholder for the module name. It occurs in
-five spellings. Set each spelling of the new name, then run the block in the
-repository root. The block applies the replacements in this order, because
-`queue` is part of every other spelling.
-
-| token     | meaning                                        | example for `agent-prompt` |
-| --------- | ---------------------------------------------- | -------------------------- |
-| `queueDb` | the chart key of the `-db` twin (camel case)   | `agentPromptDb`            |
-| `QueueDb` | a Rust type or proto service name (Pascal)     | `AgentPromptDb`            |
-| `QUEUE`   | an environment variable prefix                 | `AGENT_PROMPT`             |
-| `queue_`  | a Rust identifier, crate path or database name | `agent_prompt_`            |
-| `queue`   | the module, crate, chart and Service name      | `agent-prompt`             |
-
-```bash
-kebab=agent-prompt snake=agent_prompt upper=AGENT_PROMPT camel=agentPrompt pascal=AgentPrompt
-git ls-files -z | xargs -0 sed -i \
-  -e "s/queueDb/${camel}Db/g" -e "s/QueueDb/${pascal}Db/g" \
-  -e "s/QUEUE/${upper}/g" \
-  -e "s/queue_/${snake}_/g" -e "s/_queue/_${snake}/g" \
-  -e "s/queue/${kebab}/g"
-git ls-files | grep -ci queue   # expect 0 file names
-git grep -ci queue               # expect no output
-```
-
-Then make the tree green again:
-
-```bash
-cargo fmt
-cargo build          # rewrites the package name in Cargo.lock
-cargo test --all-features   # a -db needs YADGAR_TEST_DSN (see "Local development")
-pre-commit run --all-files || pre-commit run --all-files   # prettier re-aligns tables
-```
-
-### 3. Make it the module's own
-
-- Replace this section and the title of this README with the module's purpose.
-- Set the `description` in `Cargo.toml` and `chart/Chart.yaml`.
-- Add the module's proto. Add its package to `PROTO_PATHS` and run
-  `make proto`, then copy `build.rs` and the `pb` module in `src/lib.rs` from
-  `yadgarhq/task` (or `task-db`). Keep `PROTO_VERSION`: the shared CI installs
-  `protoc` only when it exists, and `yadgar-telemetry` needs `protoc` to build.
-- Add the service. The places are marked `THE MODULE'S SERVICES GO HERE`
-  (`src/boot.rs` in a logic module, `src/main.rs` in a `-db`). In a `-db`,
-  add the first migration in `src/schema.rs`.
-
-### 4. Commit, then protect the repository
-
-An empty repository has no base for a pull request. So the first commit goes
-straight to `main`, signed and through the hooks (never `--no-verify`), before
-the rulesets exist. Every later change goes through a pull request.
-
-After the first push:
-
-- **Settings.** Squash merge only, title `PR_TITLE`, message `PR_BODY`, and
-  delete the branch on merge, as `yadgarhq/task` has them.
-- **Rulesets.** Copy `main` and `release-tags` from `yadgarhq/task` (they are
-  the same in every module repository, ADR-0996). `main` requires the check
-  `ci / passed`, which is the name of the `ci` job in `.github/workflows/ci.yaml`.
-- **Topics.** `yadgar-class-service` sets the hook class and opts the
-  repository in to releases: the next merge to `main` cuts `v0.1.0` and
-  publishes the image and chart. Set it when the module is ready to release.
-  `yadgar-deployable` wires the module into the estate; set it with the chart
-  and argocd wiring.
-- **Wiring.** Pin the chart in the parent chart `yadgarhq/chart`, add the
-  module to `yadgarhq/argocd`, and classify the new chart knobs (ADR-0705).
-- **Confirmation.** A new module needs the ADR-0574 confirmation first.
-
-### Keeping this template current
-
-The template repositories carry no class topic, so they never release. A
-consequence is that the actions fan-out and the sweep do not move their
-`yadgarhq/actions` hook rev; a person moves it in a pull request. ADR-1617's
-revisit trigger is a module that fails CI on creation because the template
-drifted.
+| table       | holds                                                                                           |
+| ----------- | ----------------------------------------------------------------------------------------------- |
+| `write_job` | one row per accepted write; `(target, project_id, user_id, idem_key)` is the intake's claim     |
+| `notice`    | one row per pending notice; no delivery or lease column, because delivery deletes it (ADR-1701) |
 
 ## Boot order is a decision, not wiring
 
@@ -162,6 +87,11 @@ this repository's dependency was in before D69.
 | `DB_IDLE_TIMEOUT_SECONDS`                                       | required — from `database.idleTimeoutSeconds`                                                 | seconds an idle connection is kept before the pool closes it; minimum 1 (`chart/values.schema.json`). Absent, empty or not a whole number refuses the boot, naming the variable and the chart key (ADR-0569, ADR-0837)                                                                                                                                                                                                                                                                                       |
 | `DB_MAX_LIFETIME_SECONDS`                                       | required — from `database.maxLifetimeSeconds`                                                 | seconds before the pool retires a connection however busy it is; minimum 1 (`chart/values.schema.json`). Absent, empty or not a whole number refuses the boot, naming the variable and the chart key (ADR-0569, ADR-0837)                                                                                                                                                                                                                                                                                    |
 | `DB_ENGINE_OPERATOR_RESERVE`                                    | required — from `database.engineOperatorReserve`                                              | connections kept back for an operator in the headroom check of D4; minimum 1, and `store` refuses zero at boot (ADR-0849). Absent, empty or not a whole number refuses the boot, naming the variable and the chart key (ADR-0569, ADR-0837)                                                                                                                                                                                                                                                                  |
+| `INTAKE_MAX_JOBS`                                               | required — from `intake.maxJobs` (100000)                                                     | jobs the whole table may hold; minimum 1. Absent, empty, not a whole number or 0 refuses the boot, naming the variable and the chart key                                                                                                                                                                                                                                                                                                                                                                     |
+| `INTAKE_PER_PROJECT_MAX_JOBS`                                   | required — from `intake.perProjectMaxJobs` (1000)                                             | jobs one project may hold; minimum 1, refused like `INTAKE_MAX_JOBS`                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `INTAKE_PER_PROJECT_MAX_BYTES`                                  | required — from `intake.perProjectMaxBytes` (67108864)                                        | payload bytes one project's jobs may hold; minimum 1, refused like `INTAKE_MAX_JOBS`                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `NOTICES_PER_PROJECT_CAP`                                       | required — from `notices.perProjectCap` (100)                                                 | pending notices one project may hold before similar refusals collapse (D47); minimum 1, refused like `INTAKE_MAX_JOBS`                                                                                                                                                                                                                                                                                                                                                                                       |
+| `NOTICES_ORIGIN_WINDOW_SECONDS`                                 | required — from `notices.originWindowSeconds` (600)                                           | seconds a notice is deliverable only to its origin instance; minimum 1, refused like `INTAKE_MAX_JOBS`                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `DB_SSL_CA_FILE`                                                | optional — rendered only when `database.sslCaSecret` names a Secret                           | the certificate authority `verify_identity` checks the engine's certificate against. Unset means sqlx's own trust store — the PUBLIC web roots, which sign no operator-issued, RDS or Aurora certificate — so `verify_identity` against a privately-signed engine is refused without this. Setting it WIDENS the trust set rather than replacing it: sqlx seeds the public roots first and appends this file, which is why a CA alone never made `verify_ca` safe. Inert under the three non-verifying modes |
 | `DB_SSL_MODE`                                                   | required — from `database.sslMode`                                                            | how TLS is negotiated to the engine, for BOTH D7's boot probe and the serving pool: `disabled`, `preferred`, `required`, `verify_identity`. An unrecognised value refuses the boot, and so does a `DB_REQUIRE_TLS` left over from before this key replaced it. `verify_ca` still PARSES — the refusal above lists it — but no connection can be built with it: it named a check sqlx does not perform, so `store` refuses it at boot and the process exits naming `verify_identity`                          |
 | `LISTEN`                                                        | required — `0.0.0.0:50051`, matching the chart's `containerPort`                              |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |

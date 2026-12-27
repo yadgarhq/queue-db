@@ -19,7 +19,8 @@ use yadgar_store::migrate::LockOptions;
 use yadgar_store::pool::PoolConfig;
 use yadgar_store::{migrate, probe};
 
-use yadgar_queue_db::{boot, rotate, schema};
+use yadgar_queue_db::pb::yadgar::queue::v1::queue_db_service_server::QueueDbServiceServer;
+use yadgar_queue_db::{boot, rotate, schema, service::QueueDb};
 
 /// What this module needs of its engine (D69). Addressed, not ranked — so no
 /// vector search and no full-text (D10). Requiring either would make this module
@@ -108,6 +109,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         secret,
         tls_inputs,
         schedule,
+        bounds,
     } = configure()?;
 
     // 1. PROBE and 2. MIGRATE, in that order and neither optional. The whole of
@@ -159,17 +161,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // is REQUESTED; a `timeout` wrapped round the serving future itself would fix
     // its deadline at boot and end the process a few seconds later on every boot,
     // having asked nothing to stop.
-    // THE MODULE'S SERVICES GO HERE. The queue serves no RPC: it has no
-    // proto yet. Add the generated server to `routes` (for example
-    // `routes.add_service(FooDbServiceServer::new(FooDb::new(pool)))`) and hand
-    // it `pool`. Until then the pool is held for the life of the server and
-    // closed after the drain.
-    let routes = tonic::service::Routes::default();
-
+    //
+    // `QueueDbService` is the one service here. At stage QU2 every RPC
+    // answers UNIMPLEMENTED; the service holds a clone of `pool` for QU3, and
+    // this function closes the pool after the drain.
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
-    let serving = tokio::spawn(server.add_routes(routes).serve_with_shutdown(addr, async {
-        let _ = stop_requested.await;
-    }));
+    let serving = tokio::spawn(
+        server
+            .add_service(QueueDbServiceServer::new(QueueDb::new(
+                pool.clone(),
+                bounds,
+            )))
+            .serve_with_shutdown(addr, async {
+                let _ = stop_requested.await;
+            }),
+    );
     let stop = stop_when(signals, tls_inputs, schedule);
 
     match drain_within(serving, ask_to_stop, stop, DRAIN_BUDGET).await {
@@ -271,6 +277,7 @@ struct Configured {
     secret: Secret,
     tls_inputs: rotate::Inputs,
     schedule: rotate::Schedule,
+    bounds: boot::Bounds,
 }
 
 /// Read the environment and the mounted files, refusing rather than guessing.
@@ -287,7 +294,7 @@ fn configure() -> Result<Configured, Box<dyn std::error::Error>> {
     // `ObsoleteRequireTls` on the operator's terminal instead of the paragraph
     // saying which key to set instead. Every refusal in `boot` is written as a
     // sentence for somebody reading a crash loop, and Debug threw all of them
-    // away. `queue` has stringified for the same reason since its own transport
+    // away. `yadgarhq/task` has stringified for the same reason since its own transport
     // landed.
     let config = boot::pool_config(|key| std::env::var(key).ok()).map_err(|e| e.to_string())?;
     // The migration lock's wait, read beside the pool's knobs (ledger 814,
@@ -309,6 +316,13 @@ fn configure() -> Result<Configured, Box<dyn std::error::Error>> {
     let limits =
         boot::limits(|key| std::env::var(key).ok()).map_err(|e| boot::limits_refusal(&e))?;
     let server = boot::server(tls.as_ref(), &limits).map_err(|e| boot::refusal(&e))?;
+
+    // THE INTAKE AND NOTICE BOUNDS (stage QU2, plan "Request bounds"). Five
+    // whole numbers with no compiled-in default, each refused below 1 and
+    // named with its chart key. Read AFTER the listener, so every refusal an
+    // operator met before this stage still comes first, and before the
+    // credential and the engine, so a missing bound costs no connection.
+    let bounds = boot::bounds(|key| std::env::var(key).ok()).map_err(|e| e.to_string())?;
 
     // The credential never arrives as an environment variable — it is a mounted
     // Secret the operator issued (D58), read through the seam so this module has
@@ -385,6 +399,7 @@ fn configure() -> Result<Configured, Box<dyn std::error::Error>> {
         secret,
         tls_inputs,
         schedule,
+        bounds,
     })
 }
 
@@ -427,69 +442,7 @@ async fn probe_and_migrate(
     Ok(pool)
 }
 
+// The two binary-local helpers' tests, in their own file (the size ceiling).
 #[cfg(test)]
-mod tests {
-    use super::{env_required, parse_listen_addr};
-
-    /// MUTATION: reverting to a bare `.parse()?` turns this red — the
-    /// message becomes the standard library's "invalid socket address
-    /// syntax", naming neither `LISTEN` nor the value.
-    #[test]
-    fn an_unusable_address_names_the_key_and_the_value() {
-        let err = parse_listen_addr("LISTEN", "notanaddr").unwrap_err();
-        assert!(err.contains("LISTEN"), "must name the variable: {err}");
-        assert!(err.contains("notanaddr"), "must show the value: {err}");
-    }
-
-    #[test]
-    fn a_usable_address_is_returned_verbatim() {
-        let addr = parse_listen_addr("LISTEN", "0.0.0.0:50051").unwrap();
-        assert_eq!(addr.to_string(), "0.0.0.0:50051");
-    }
-
-    // Each test owns a UNIQUE key. `std::env` is process-global and `cargo test`
-    // runs these on threads of one process, so tests sharing a variable name
-    // would pass or fail depending on scheduling.
-
-    /// The case a naive test omits, and the only one that proves the value is
-    /// USED. A test that merely asserts "boot succeeds" passes just as happily
-    /// with a compiled-in default still in place behind the read.
-    #[test]
-    fn a_set_value_is_returned_verbatim() {
-        std::env::set_var("YADGAR_TEST_QUEUE_DB_PRESENT", "0.0.0.0:50051");
-        assert_eq!(
-            env_required("YADGAR_TEST_QUEUE_DB_PRESENT").as_deref(),
-            Ok("0.0.0.0:50051")
-        );
-    }
-
-    #[test]
-    fn an_absent_knob_refuses_and_names_itself() {
-        std::env::remove_var("YADGAR_TEST_QUEUE_DB_ABSENT");
-        let err = env_required("YADGAR_TEST_QUEUE_DB_ABSENT").unwrap_err();
-        assert!(
-            err.contains("YADGAR_TEST_QUEUE_DB_ABSENT"),
-            "the refusal must name the knob, got: {err}"
-        );
-        assert!(err.contains("NOT SET"), "got: {err}");
-    }
-
-    /// **THE CASE THAT DISCRIMINATES.** Helm renders an unset value as `""`, so
-    /// a nulled chart value arrives here as set-but-empty rather than as absent.
-    /// An implementation that collapses the two into one branch is the defect
-    /// this estate found three separate times in one week, so the messages are
-    /// asserted to DIFFER rather than merely to exist.
-    #[test]
-    fn an_empty_knob_refuses_with_its_own_message() {
-        std::env::set_var("YADGAR_TEST_QUEUE_DB_EMPTY", "");
-        std::env::remove_var("YADGAR_TEST_QUEUE_DB_EMPTY_ABSENT");
-        let empty = env_required("YADGAR_TEST_QUEUE_DB_EMPTY").unwrap_err();
-        let absent = env_required("YADGAR_TEST_QUEUE_DB_EMPTY_ABSENT").unwrap_err();
-        assert!(empty.contains("set but EMPTY"), "got: {empty}");
-        assert!(
-            empty.replace("YADGAR_TEST_QUEUE_DB_EMPTY", "K")
-                != absent.replace("YADGAR_TEST_QUEUE_DB_EMPTY_ABSENT", "K"),
-            "empty and absent must not share one message"
-        );
-    }
-}
+#[path = "main/tests.rs"]
+mod tests;

@@ -439,10 +439,27 @@ pub enum BootError {
         #[source]
         source: std::num::ParseIntError,
     },
+
+    /// An intake or notice bound is 0 (stage QU2). The schema's `minimum: 1`
+    /// binds a render through this chart only, and a bound of 0 refuses every
+    /// write or collapses every notice, so the binary refuses it too.
+    #[error(
+        "{key} is \"0\", which is below its minimum. Set the chart value {chart_key} to a \
+         whole number of at least 1."
+    )]
+    BelowOne {
+        key: &'static str,
+        chart_key: &'static str,
+    },
 }
 
 mod lock;
 pub use lock::{migration_lock, MIGRATION_LOCK_TIMEOUT_CHART_KEY, MIGRATION_LOCK_TIMEOUT_KEY};
+
+// THE INTAKE AND NOTICE BOUNDS (stage QU2, plan "Request bounds"), read with
+// `env_parsed` like the pool's knobs and refused below 1.
+mod bounds;
+pub use bounds::{bounds, Bounds};
 
 #[cfg(test)]
 mod tests;

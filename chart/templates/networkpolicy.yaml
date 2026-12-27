@@ -17,9 +17,9 @@
 # gRPC callers on 50051 and, when a scrape source is named, Prometheus on 9090.
 # Everything else that reaches these pods is dropped.
 #
-# THIS IS ONE OF SIX COPIES OF ONE TEMPLATE. The canonical copy is held in
-# `yadgarhq/iam`; `iam-db`, `queue`, `queue-db`, `project` and `project-db` each
-# carry their own, differing only in the port and the default client list;
+# THIS IS ONE COPY OF ONE TEMPLATE. The canonical copy is held in
+# `yadgarhq/iam`; every module chart created from `yadgarhq/module-template` or
+# `yadgarhq/module-template-db` carries its own, differing only in the port and the default client list;
 # the comments here are the shared reasoning and are not re-derived per chart.
 #
 # WHY THIS DEFAULTS OFF, AND IT IS NOT THE REASON `autoscaling.enabled` IS OFF.

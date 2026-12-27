@@ -23,7 +23,7 @@ fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String
 /// `store`, or in sqlx would arrive at `engine.example.invalid`, port 13306
 /// or `verify-identity` on its own — so a field carrying one of these got it
 /// from the lookup rather than from a fallback somebody left behind. The
-/// former defaults (`127.0.0.1`, `3306`, `queue`, `8`, `2`, `151`,
+/// former defaults (`127.0.0.1`, `3306`, `task`, `8`, `2`, `151`,
 /// `required`) are deliberately absent from this list: a fixture repeating
 /// them could not tell a read from a leftover default. The four C-DB2
 /// entries follow the same rule against `chart/values.yaml`'s shipped `5`,

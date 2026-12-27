@@ -29,3 +29,10 @@
 tls:
   enabled: true
   clientAuth: "off"
+#
+# networkPolicy.clients: the same list as `chart/values.yaml` (stage QU2 of
+# `plans/the-queue-module.md`). Only `queue` calls this store, so every offline
+# render measures the shipped admission rule. `tests/chart_clients.rs` holds
+# both files to `[queue]`.
+networkPolicy:
+  clients: [queue]
