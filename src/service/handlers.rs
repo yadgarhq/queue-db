@@ -36,7 +36,7 @@ use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
 use super::{
-    admit, envelope, intake, not_in_slice_1, not_yet, settle, tel_scope, QueueDb, SERVICE,
+    admit, deliver, envelope, intake, not_in_slice_1, settle, tel_scope, QueueDb, SERVICE,
 };
 use crate::pb::yadgar::queue::v1::queue_db_service_server::QueueDbService;
 use crate::pb::yadgar::queue::v1::*;
@@ -185,6 +185,7 @@ where
     let mut retries = 0;
     loop {
         let mut held = acquire(&db.pool, deadline).await?;
+        db.hooks.transactions.fetch_add(1, Ordering::Relaxed);
         let failed = match held.begin_read_committed().await {
             Err(e) => e,
             Ok(mut tx) => match body(&mut tx).await {
@@ -349,6 +350,7 @@ impl QueueDbService for QueueDb {
         request: Request<DeliverNoticesRequest>,
     ) -> Result<Response<DeliverNoticesResponse>, Status> {
         let caller = caller_common_name(&request);
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -359,7 +361,7 @@ impl QueueDbService for QueueDb {
         call.run(
             async move {
                 admit(caller.as_deref())?;
-                not_yet("DeliverNotices", "QU4")
+                deliver::deliver(self, deadline, req).await
             },
             envelope,
             status_name,

@@ -1,9 +1,9 @@
 //! What each RPC of `QueueDbService` answers to `queue`'s leaf. Through QU2
 //! every RPC answered `UNIMPLEMENTED` (stage QU2, criterion 3). QU3 serves
-//! `EnqueueWrite`, `ClaimWrites` and `SettleWrites`: each refuses an empty
-//! request as `INVALID_ARGUMENT` before it takes a connection, which proves
-//! the handler is wired without an engine. `DeliverNotices` waits for QU4,
-//! and the three ADR-1701 RPCs stay `UNIMPLEMENTED`.
+//! `EnqueueWrite`, `ClaimWrites` and `SettleWrites`, and QU4 serves
+//! `DeliverNotices`: each refuses an empty request as `INVALID_ARGUMENT`
+//! before it takes a connection, which proves the handler is wired without an
+//! engine. The three ADR-1701 RPCs stay `UNIMPLEMENTED` (QU4, criterion 14).
 //!
 //! The server under test is the generated `QueueDbServiceServer` around
 //! `QueueDb`, the same pair `main` serves, through `boot::server` under
@@ -26,7 +26,7 @@ fn expected(method: &str) -> (Code, &'static str) {
         "EnqueueWrite" => (Code::InvalidArgument, "target"),
         "ClaimWrites" => (Code::InvalidArgument, "limit"),
         "SettleWrites" => (Code::InvalidArgument, "claim_id"),
-        "DeliverNotices" => (Code::Unimplemented, "stage QU4"),
+        "DeliverNotices" => (Code::InvalidArgument, "max"),
         "ClaimNotices" | "AckNotices" | "PublishNotice" => (Code::Unimplemented, "ADR-1701"),
         other => panic!("{other} is not a QueueDbService RPC"),
     }

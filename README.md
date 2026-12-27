@@ -26,8 +26,21 @@ suspect alone, or else claims a batch. `SettleWrites` deletes, retries or
 defers each job, and writes a refusal's notice in the same transaction,
 collapsing at `notices.perProjectCap`. Every transaction runs at READ
 COMMITTED; 1213 runs it again up to three times, then `UNAVAILABLE`; 1205 is
-`UNAVAILABLE` (ADR-1616). QU4 serves `DeliverNotices`. `ClaimNotices`,
-`AckNotices` and `PublishNotice` stay `UNIMPLEMENTED` in slice 1 (ADR-1701).
+`UNAVAILABLE` (ADR-1616).
+
+**Stage QU4 serves `DeliverNotices`.** It returns at most `max` (1-20)
+notices of the caller's `(user, project)`, oldest first, and deletes them in
+the same transaction: a notice is delivered at most once (ADR-1701). A notice
+is in `ORIGIN` stage, deliverable only to its origin instance, for
+`notices.originWindowSeconds`; then it is in `PROJECT` stage, deliverable to
+any instance. A call whose deadline passes before it commits rolls back and
+deletes nothing. `ClaimNotices`, `AckNotices` and `PublishNotice` stay
+`UNIMPLEMENTED` in slice 1 (ADR-1701).
+
+**Metrics.** Each replica exports, with no label,
+`yadgar_queue_notices_delivered_total` and four gauges, updated on each claim
+and every 15 s: `yadgar_queue_jobs_ready`, `yadgar_queue_jobs_total`,
+`yadgar_queue_oldest_ready_age_seconds` and `yadgar_queue_notices_pending`.
 
 **Only `queue` is admitted.** Every RPC reads the common name on the client
 certificate the listener verified, and answers `PERMISSION_DENIED` unless it

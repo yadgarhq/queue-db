@@ -2698,6 +2698,8 @@ dependencies = [
 name = "yadgar-queue-db"
 version = "0.1.0"
 dependencies = [
+ "metrics",
+ "metrics-exporter-prometheus",
  "prost",
  "prost-types",
  "rcgen",

@@ -9,7 +9,7 @@ use yadgar_dial::Deadline;
 use yadgar_queue_db::boot::Bounds;
 use yadgar_queue_db::pb::yadgar::common::v1::{Idempotency, Scope};
 use yadgar_queue_db::pb::yadgar::queue::v1::*;
-use yadgar_queue_db::service::{intake, settle, QueueDb};
+use yadgar_queue_db::service::{deliver, intake, settle, QueueDb};
 
 use super::{shipped_bounds, World};
 
@@ -242,4 +242,83 @@ pub async fn refuse_all(w: &World, reason: &str) -> SettleWritesResponse {
     settle(&w.db, &c.claim_id, outcomes, 20)
         .await
         .expect("settle")
+}
+
+// ── QU4: delivery ──────────────────────────────────────────────────────────
+
+pub const I1: &str = "i1";
+pub const I2: &str = "i2";
+
+/// A `DeliverNotices` for `(user, project, instance)` asking for `max`.
+pub fn deliver_req(user: &str, project: &str, instance: &str, max: u32) -> DeliverNoticesRequest {
+    DeliverNoticesRequest {
+        scope: Some(Scope {
+            user_id: user.into(),
+            project_id: project.into(),
+            instance_id: instance.into(),
+            request_id: "r1".into(),
+            ..Default::default()
+        }),
+        max,
+    }
+}
+
+pub async fn deliver(
+    db: &QueueDb,
+    user: &str,
+    project: &str,
+    instance: &str,
+    max: u32,
+) -> Result<Vec<Notice>, Status> {
+    deliver::deliver(
+        db,
+        Deadline::none(),
+        deliver_req(user, project, instance, max),
+    )
+    .await
+    .map(|r| r.notices)
+}
+
+/// Insert one notice row for `(user, project)` from `origin` (`None` is an
+/// empty origin), `age` seconds old, under key `key`, as a settle writes it.
+/// Returns its `seq`.
+pub async fn put_notice(
+    w: &World,
+    user: &str,
+    project: &str,
+    origin: Option<&str>,
+    age: u64,
+    key: &str,
+) -> u64 {
+    sqlx::query(
+        "INSERT INTO notice (id, kind, user_id, project_id, origin_instance_id, target, summary,
+                             reason, detail, idem_key, target_urn, collapse_key,
+                             collapsed_count, created_at)
+         VALUES (CONCAT('yadgar:notice:', UUID_v7()), 1, ?, ?, ?, 1, ?, 'FAILED_PRECONDITION',
+                 'd', ?, NULL, UNHEX(SHA2('1|1|FAILED_PRECONDITION', 256)), 1,
+                 NOW(6) - INTERVAL ? SECOND)",
+    )
+    .bind(user)
+    .bind(project)
+    .bind(origin)
+    .bind(format!("create_memory: {key}"))
+    .bind(key)
+    .bind(age)
+    .execute(&w.pool)
+    .await
+    .expect("put notice")
+    .last_insert_id()
+}
+
+/// The `idem_key` of each pending notice, in `seq` order.
+pub async fn pending_keys(w: &World) -> Vec<String> {
+    sqlx::query_scalar("SELECT idem_key FROM notice ORDER BY seq")
+        .fetch_all(&w.pool)
+        .await
+        .expect("pending keys")
+}
+
+/// The `idempotency_key` of each delivered notice, in answer order.
+pub fn keys(notices: &[Notice]) -> Vec<String> {
+    notices.iter().map(|n| n.idempotency_key.clone()).collect()
 }

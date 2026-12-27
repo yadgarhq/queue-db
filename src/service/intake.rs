@@ -38,7 +38,7 @@ use yadgar_dial::Deadline;
 
 use super::handlers::{duplicate, in_txn, outside_txn, Fail};
 use super::notice::{self, Refusal, GAVE_UP};
-use super::{Hooks, QueueDb};
+use super::{gauges, Hooks, QueueDb};
 use crate::boot::Bounds;
 use crate::pb::yadgar::common::v1::{Idempotency, Scope};
 use crate::pb::yadgar::queue::v1::*;
@@ -355,7 +355,11 @@ pub async fn claim(
     }
 
     outside_txn(db, deadline, |conn| {
-        Box::pin(async move { claimed(conn, &claim_id, max).await })
+        Box::pin(async move {
+            let answer = claimed(&mut *conn, &claim_id, max).await?;
+            gauges::record(conn).await; // QU4: the gauges, on each claim.
+            Ok(answer)
+        })
     })
     .await
 }

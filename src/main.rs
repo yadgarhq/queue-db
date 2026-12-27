@@ -20,7 +20,8 @@ use yadgar_store::pool::PoolConfig;
 use yadgar_store::{migrate, probe};
 
 use yadgar_queue_db::pb::yadgar::queue::v1::queue_db_service_server::QueueDbServiceServer;
-use yadgar_queue_db::{boot, rotate, schema, service::QueueDb};
+use yadgar_queue_db::service::{gauges, QueueDb};
+use yadgar_queue_db::{boot, rotate, schema};
 
 /// What this module needs of its engine (D69). Addressed, not ranked — so no
 /// vector search and no full-text (D10). Requiring either would make this module
@@ -125,6 +126,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // shows the loaded leaf ageing out.
     tls_inputs.export_not_after();
 
+    // THE QUEUE GAUGES' TIMER, after the exporter for the same reason (stage
+    // QU4; plan, "Gauges"). Every replica runs one, so every replica exports
+    // the four gauges whether or not it serves a claim. Aborted before the
+    // pool closes.
+    let gauge_timer = gauges::spawn(pool.clone(), gauges::PERIOD);
+
     let addr: SocketAddr = parse_listen_addr("LISTEN", &env_required("LISTEN")?)?;
 
     // ARMED BEFORE THE SERVER IS SPAWNED, and that ordering is the fix rather
@@ -188,6 +195,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         ),
     }
 
+    gauge_timer.abort();
     pool.close().await;
     Ok(())
 }
