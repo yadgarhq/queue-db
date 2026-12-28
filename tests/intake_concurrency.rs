@@ -345,3 +345,92 @@ async fn the_engines_1205_and_1213_answer_unavailable() {
             .expect("rollback");
     }
 }
+
+/// A database error the engine did not raise: SQLSTATE 40001, the code
+/// `deadlocked` reads beside MariaDB's 1213. It makes a body deadlock on every
+/// attempt without a second connection, so the budget is counted exactly.
+#[derive(Debug)]
+struct Serialisation;
+
+impl std::fmt::Display for Serialisation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("test deadlock (40001)")
+    }
+}
+impl std::error::Error for Serialisation {}
+impl sqlx::error::DatabaseError for Serialisation {
+    fn message(&self) -> &str {
+        "test deadlock (40001)"
+    }
+    fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+        Some("40001".into())
+    }
+    fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        self
+    }
+    fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+        self
+    }
+    fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+        self
+    }
+    fn kind(&self) -> sqlx::error::ErrorKind {
+        sqlx::error::ErrorKind::Other
+    }
+}
+
+fn deadlock() -> yadgar_queue_db::service::handlers::Fail {
+    yadgar_queue_db::service::handlers::Fail::Engine(sqlx::Error::Database(Box::new(Serialisation)))
+}
+
+/// ADR-1616 end to end (#1241): a body that deadlocks on every attempt runs
+/// once and then `DEADLOCK_RETRIES` more times, the call answers
+/// `UNAVAILABLE`, and `Hooks::deadlock_retries` counts exactly the retries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_txn_runs_a_deadlocked_body_three_more_times_then_answers_unavailable() {
+    use yadgar_queue_db::service::handlers::{in_txn, DEADLOCK_RETRIES};
+    let w = World::fresh("queue_db_retry_budget").await;
+    let runs = std::sync::atomic::AtomicU32::new(0);
+    let answer = in_txn(&w.db, yadgar_dial::Deadline::none(), |_conn| {
+        runs.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Err::<(), _>(deadlock()) })
+    })
+    .await
+    .expect_err("the budget is spent");
+    assert_eq!(DEADLOCK_RETRIES, 3);
+    assert_eq!(answer.code(), tonic::Code::Unavailable, "{answer:?}");
+    assert_eq!(runs.load(Ordering::Relaxed), 1 + DEADLOCK_RETRIES);
+    assert_eq!(
+        w.db.hooks().deadlock_retries.load(Ordering::Relaxed),
+        DEADLOCK_RETRIES
+    );
+    assert_eq!(
+        w.db.hooks().transactions.load(Ordering::Relaxed),
+        1 + DEADLOCK_RETRIES,
+        "each attempt began its own transaction"
+    );
+}
+
+/// The budget is per call: one deadlock, then success, answers OK after two
+/// runs and one counted retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_txn_answers_ok_when_a_retry_succeeds() {
+    use yadgar_queue_db::service::handlers::in_txn;
+    let w = World::fresh("queue_db_retry_then_ok").await;
+    let runs = std::sync::atomic::AtomicU32::new(0);
+    let value = in_txn(&w.db, yadgar_dial::Deadline::none(), |_conn| {
+        let n = runs.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            if n == 0 {
+                Err(deadlock())
+            } else {
+                Ok(7u32)
+            }
+        })
+    })
+    .await
+    .expect("the second run commits");
+    assert_eq!(value, 7);
+    assert_eq!(runs.load(Ordering::Relaxed), 2);
+    assert_eq!(w.db.hooks().deadlock_retries.load(Ordering::Relaxed), 1);
+}
