@@ -31,6 +31,7 @@ use yadgar_telemetry::observe::Outcome;
 use crate::boot::Bounds;
 use crate::pb::yadgar::common::v1::Scope;
 use crate::pb::yadgar::queue::v1::queue_db_service_server::QueueDbServiceServer;
+use crate::pb::yadgar::queue::v1::ClaimWritesResponse;
 
 pub mod deliver;
 pub mod handlers;
@@ -194,10 +195,73 @@ pub(crate) fn envelope<T: prost::Message + std::fmt::Debug>(response: &T) -> Out
     }
 }
 
+/// What `ClaimWrites` records on success: a summary, never the answer's Debug
+/// text. A job's `payload` is up to [`PAYLOAD_BOUND`] bytes, and Debug prints a
+/// byte as `200, ` (about 5 characters), so rendering a batch would build tens
+/// of megabytes of text per call for a word count. `encoded_bytes` is the real
+/// wire size.
+pub(crate) fn claim_envelope(response: &ClaimWritesResponse) -> Outcome {
+    Outcome {
+        status: "OK",
+        payload: format!(
+            "claim_id={} jobs={} ready={} oldest_ready_age_seconds={}",
+            response.claim_id,
+            response.jobs.len(),
+            response.ready,
+            response.oldest_ready_age_seconds
+        ),
+        encoded_bytes: Some(prost::Message::encoded_len(response) as u64),
+        class: Class::Envelope,
+        rows: response.jobs.len() as u32,
+        ..Default::default()
+    }
+}
+
 /// The answer for a shipped notice RPC that no slice-1 stage serves.
 pub fn not_in_slice_1<T>(rpc: &str) -> Result<T, Status> {
     Err(Status::unimplemented(format!(
         "{rpc} is not served in slice 1 (ADR-1701): a notice is acknowledged when the gateway \
          attaches it, DeliverNotices deletes it, and a settle is the only producer of a notice"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pb::yadgar::queue::v1::{ClaimWritesResponse, WriteJob};
+
+    fn big_claim() -> ClaimWritesResponse {
+        ClaimWritesResponse {
+            claim_id: "c-1".into(),
+            jobs: (0..3)
+                .map(|_| WriteJob {
+                    payload: vec![200u8; 100_000],
+                    ..Default::default()
+                })
+                .collect(),
+            ready: 7,
+            oldest_ready_age_seconds: 9,
+        }
+    }
+
+    /// Review follow-up 1 (#1241): telemetry counts words in `Outcome.payload`,
+    /// so a claim's record must not render each job's payload bytes.
+    #[test]
+    fn a_claim_record_does_not_render_job_payloads() {
+        let claim = big_claim();
+        let out = claim_envelope(&claim);
+        assert!(
+            out.payload.len() < 256,
+            "the claim record rendered {} bytes of text",
+            out.payload.len()
+        );
+        assert_eq!(
+            out.encoded_bytes,
+            Some(prost::Message::encoded_len(&claim) as u64),
+            "the wire size is still the real one"
+        );
+        assert!(out.payload.contains("jobs=3"), "{}", out.payload);
+        assert_eq!(out.status, "OK");
+        assert_eq!(out.rows, 3);
+    }
 }

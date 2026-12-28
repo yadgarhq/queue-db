@@ -36,7 +36,8 @@ use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
 use super::{
-    admit, deliver, envelope, intake, not_in_slice_1, settle, tel_scope, QueueDb, SERVICE,
+    admit, claim_envelope, deliver, envelope, intake, not_in_slice_1, settle, tel_scope, QueueDb,
+    SERVICE,
 };
 use crate::pb::yadgar::queue::v1::queue_db_service_server::QueueDbService;
 use crate::pb::yadgar::queue::v1::*;
@@ -318,7 +319,7 @@ impl QueueDbService for QueueDb {
                 admit(caller.as_deref())?;
                 intake::claim(self, deadline, req).await
             },
-            envelope,
+            claim_envelope,
             status_name,
         )
         .await
