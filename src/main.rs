@@ -147,6 +147,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Stringified like every other refusal in this function, for the reason
     // given above.
     let signals = boot::shutdown().map_err(|e| e.to_string())?;
+    let incoming = boot::bind(addr).await?; // bound BEFORE the line below: boot::bind
 
     // `watching` is recorded for the reason `tls` is: a zero there is a process
     // that will notice nothing, and it must be answerable from the boot log
@@ -171,13 +172,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // `QueueDbService` is the one service here. It holds a clone of `pool`,
     // and this function closes the pool after the drain.
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
-    let serving = tokio::spawn(
-        server
-            .add_service(QueueDb::new(pool.clone(), bounds).into_server())
-            .serve_with_shutdown(addr, async {
-                let _ = stop_requested.await;
-            }),
-    );
+    let serve = server
+        .add_service(QueueDb::new(pool.clone(), bounds).into_server())
+        .serve_with_incoming_shutdown(incoming, async {
+            let _ = stop_requested.await;
+        });
+    let serving = tokio::spawn(serve);
     let stop = stop_when(signals, tls_inputs, schedule);
 
     match drain_within(serving, ask_to_stop, stop, DRAIN_BUDGET).await {
