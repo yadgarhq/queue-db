@@ -434,3 +434,45 @@ async fn in_txn_answers_ok_when_a_retry_succeeds() {
     assert_eq!(runs.load(Ordering::Relaxed), 2);
     assert_eq!(w.db.hooks().deadlock_retries.load(Ordering::Relaxed), 1);
 }
+
+/// yaadgaar 1444: a real MariaDB 1020 (`ER_CHECKREAD`) is a deadlock for the
+/// retry loop since `yadgar-store` v0.9.3 (ADR-1616). A trigger raises it with
+/// `SIGNAL`, which reaches `classify` the way the engine's own 1020 does.
+/// Before the move to `classify` the local map answered `INTERNAL` and the body
+/// ran once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_1020_from_the_engine_runs_the_body_three_more_times_then_answers_unavailable() {
+    use yadgar_queue_db::service::handlers::{deadlocked, in_txn, Fail, DEADLOCK_RETRIES};
+    let w = World::fresh("queue_db_retry_1020").await;
+    sqlx::query("CREATE TABLE t1020 (id INT PRIMARY KEY)")
+        .execute(&w.pool)
+        .await
+        .expect("table");
+    sqlx::query(
+        "CREATE TRIGGER t1020_bi BEFORE INSERT ON t1020 FOR EACH ROW \
+         SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = 1020, MESSAGE_TEXT = 'Record has changed'",
+    )
+    .execute(&w.pool)
+    .await
+    .expect("trigger");
+    let runs = std::sync::atomic::AtomicU32::new(0);
+    let answer = in_txn(&w.db, yadgar_dial::Deadline::none(), |conn| {
+        runs.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            sqlx::query("INSERT INTO t1020 VALUES (1)")
+                .execute(&mut *conn)
+                .await
+                .map(|_| ())
+                .map_err(Fail::from)
+        })
+    })
+    .await
+    .expect_err("every attempt hits a snapshot conflict");
+    assert_eq!(answer.code(), tonic::Code::Unavailable, "{answer:?}");
+    assert_eq!(runs.load(Ordering::Relaxed), 1 + DEADLOCK_RETRIES);
+    let e = sqlx::query("INSERT INTO t1020 VALUES (2)")
+        .execute(&w.pool)
+        .await
+        .expect_err("the trigger signals");
+    assert!(deadlocked(&e), "1020 is classified as a deadlock: {e:?}");
+}
