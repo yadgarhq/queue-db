@@ -10,7 +10,7 @@
 //! before a locking statement gives 1020 (ADR-1852). At READ COMMITTED each
 //! statement reads the newest committed version, so neither happens.
 //!
-//! **1213 RUNS THE WHOLE TRANSACTION AGAIN, AT MOST THREE TIMES; 1205 DOES
+//! **1213 AND 1020 RUN THE WHOLE TRANSACTION AGAIN, AT MOST THREE TIMES; 1205 DOES
 //! NOT** (ADR-1616, #776). The engine broke a deadlock by rolling this
 //! transaction back, so running it again is safe. A lock wait timeout says
 //! a row stayed held for `innodb_lock_wait_timeout`, and a second wait would
@@ -31,6 +31,7 @@ use sqlx::{MySql, MySqlConnection, MySqlPool, Transaction};
 use tonic::{Request, Response, Status};
 use yadgar_dial::{Deadline, DEADLINE_MARGIN};
 use yadgar_lifecycle::serve_tls::caller_common_name;
+use yadgar_store::sqlstate::{classify, Contention};
 use yadgar_telemetry::grpc::status_name;
 use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
@@ -76,9 +77,11 @@ fn number(e: &sqlx::Error) -> Option<u16> {
 }
 
 /// Whether `e` is a deadlock the engine broke by rolling this transaction
-/// back (MariaDB 1213, SQLSTATE 40001).
+/// back (MariaDB 1213, SQLSTATE 40001), or a snapshot conflict (MariaDB 1020).
+/// The numbers are `yadgar-store`'s shared `sqlstate::classify`; SQLSTATE
+/// 40001 on its own stays a deadlock here.
 pub fn deadlocked(e: &sqlx::Error) -> bool {
-    number(e) == Some(1213)
+    classify(e) == Some(Contention::Deadlock)
         || e.as_database_error().and_then(|db| db.code()).as_deref() == Some("40001")
 }
 
@@ -94,7 +97,7 @@ pub fn duplicate(e: &sqlx::Error) -> bool {
 pub fn status_of(e: &sqlx::Error) -> Status {
     let retryable = if matches!(e, sqlx::Error::PoolTimedOut) {
         Some("no connection was free in time — retry")
-    } else if number(e) == Some(1205) {
+    } else if classify(e) == Some(Contention::LockTimeout) {
         Some("a row stayed locked past the lock wait timeout — retry")
     } else if deadlocked(e) {
         Some("the write could not be serialised under contention (the deadlock retries are spent) — retry")

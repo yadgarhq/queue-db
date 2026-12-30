@@ -30,7 +30,7 @@ description = "The queue module's -db twin: the only writer of its store, servin
 # `v0.9.0` is the newest tag. queue-db uses no idempotency claim table:
 # `write_job`'s unique key is the intake's claim (plans/the-queue-module.md,
 # "Schema"), so the `idem` unit is not called here.
-yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.1" }
+yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.3" }
 # In tonic 0.14 prost codegen moved out to tonic-prost; there is no "prost"
 # feature on tonic itself.
 tonic = { version = "0.14", default-features = false, features = [
