@@ -217,11 +217,62 @@ pub(crate) fn claim_envelope(response: &ClaimWritesResponse) -> Outcome {
     }
 }
 
+/// `Scope.user_id`, in code points (common.proto `Scope`, ADR-1921).
+pub const MAX_USER_ID: usize = 64; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
+/// `Scope.project_id`, in code points: the `project_id` columns are
+/// `VARCHAR(255)` in utf8mb4, which counts characters.
+pub const MAX_PROJECT_ID: usize = 255; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
+/// `Scope.instance_id`, in bytes, the bound queue-db states: the
+/// `origin_instance_id` columns are `VARCHAR(160)`.
+pub const MAX_INSTANCE_ID_BYTES: usize = 160; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
+
+/// DEMAND WHAT YOU READ (ADR-1921, stated in common.proto `Scope` since proto
+/// v21.0.0). EnqueueWrite and DeliverNotices read `user_id`, `project_id` and
+/// `instance_id`: a notice is addressed to (user_id, project_id), the job row
+/// stores all three, and delivery matches the instance. Each refusal is
+/// `INVALID_ARGUMENT` naming the field, before any database work.
+///
+/// `team_ids` and `project_ids` are NOT read: EnqueueWrite keeps them inside
+/// the opaque encoded Scope it hands back on a claim. So neither is checked.
+pub(crate) fn scope_demands(scope: &Scope) -> Result<(), Status> {
+    if scope.user_id.is_empty() {
+        return Err(Status::invalid_argument(
+            "scope.user_id is required: a notice is addressed to (user_id, project_id)",
+        ));
+    }
+    let n = scope.user_id.chars().count();
+    if n > MAX_USER_ID {
+        return Err(Status::invalid_argument(format!(
+            "scope.user_id is {n} code points; at most {MAX_USER_ID} are allowed"
+        )));
+    }
+    if scope.project_id.is_empty() {
+        return Err(Status::invalid_argument(
+            "scope.project_id is required: a notice is addressed to (user_id, project_id)",
+        ));
+    }
+    let n = scope.project_id.chars().count();
+    if n > MAX_PROJECT_ID {
+        return Err(Status::invalid_argument(format!(
+            "scope.project_id is {n} code points; at most {MAX_PROJECT_ID} are allowed"
+        )));
+    }
+    let n = scope.instance_id.len();
+    if n > MAX_INSTANCE_ID_BYTES {
+        return Err(Status::invalid_argument(format!(
+            "scope.instance_id is {n} bytes; at most {MAX_INSTANCE_ID_BYTES} are allowed"
+        )));
+    }
+    Ok(())
+}
+
 /// The answer for a shipped notice RPC that no slice-1 stage serves.
 pub fn not_in_slice_1<T>(rpc: &str) -> Result<T, Status> {
     Err(Status::unimplemented(format!(
         "{rpc} is not served in slice 1 (ADR-1701): a notice is acknowledged when the gateway \
-         attaches it, DeliverNotices deletes it, and a settle is the only producer of a notice"
+         attaches it, DeliverNotices deletes it, and queue-db writes a notice only in a job's own \
+         transaction (SettleWrites for a refused or given-up job, ClaimWrites for a job reaped \
+         at max_attempts)"
     )))
 }
 
@@ -229,6 +280,114 @@ pub fn not_in_slice_1<T>(rpc: &str) -> Result<T, Status> {
 mod tests {
     use super::*;
     use crate::pb::yadgar::queue::v1::{ClaimWritesResponse, WriteJob};
+
+    fn scope() -> Scope {
+        Scope {
+            user_id: "yadgar:user:u".into(),
+            project_id: "yadgar:project:p".into(),
+            instance_id: "i".into(),
+            ..Default::default()
+        }
+    }
+
+    fn refused(s: Scope, field: &str) {
+        let status = scope_demands(&s).expect_err(field);
+        assert_eq!(status.code(), tonic::Code::InvalidArgument, "{field}");
+        assert!(status.message().contains(field), "{field}: {status:?}");
+    }
+
+    /// ADR-1921, common.proto `Scope` since v21.0.0: an empty `user_id`, or
+    /// one over 64 code points, is refused naming the field.
+    #[test]
+    fn an_empty_or_over_64_code_point_user_id_is_refused() {
+        refused(
+            Scope {
+                user_id: String::new(),
+                ..scope()
+            },
+            "scope.user_id",
+        );
+        refused(
+            Scope {
+                user_id: "u".repeat(65),
+                ..scope()
+            },
+            "scope.user_id",
+        );
+        // Code points, not bytes: 64 two-byte characters fit.
+        scope_demands(&Scope {
+            user_id: "ی".repeat(64),
+            ..scope()
+        })
+        .expect("64 code points");
+    }
+
+    /// A notice is addressed to (user_id, project_id), so both are demanded;
+    /// the column is 255 wide, counted in code points.
+    #[test]
+    fn an_empty_or_over_255_code_point_project_id_is_refused() {
+        refused(
+            Scope {
+                project_id: String::new(),
+                ..scope()
+            },
+            "scope.project_id",
+        );
+        refused(
+            Scope {
+                project_id: "p".repeat(256),
+                ..scope()
+            },
+            "scope.project_id",
+        );
+        scope_demands(&Scope {
+            project_id: "ی".repeat(255),
+            ..scope()
+        })
+        .expect("255 code points");
+    }
+
+    #[test]
+    fn an_instance_id_over_160_bytes_is_refused() {
+        refused(
+            Scope {
+                instance_id: "i".repeat(161),
+                ..scope()
+            },
+            "scope.instance_id",
+        );
+        scope_demands(&Scope {
+            instance_id: String::new(),
+            ..scope()
+        })
+        .expect("an instance id may be empty");
+    }
+
+    /// queue-db never reads `team_ids` or `project_ids`: EnqueueWrite keeps
+    /// them inside the opaque encoded Scope. ADR-1921 demands only what a store
+    /// reads, so neither is checked here.
+    #[test]
+    fn team_ids_and_project_ids_are_not_read_so_not_demanded() {
+        scope_demands(&Scope {
+            team_ids: vec![String::new()],
+            project_ids: vec!["not-a-urn".into()],
+            ..scope()
+        })
+        .expect("not read, not refused");
+    }
+
+    /// Yaadgaar 1521: SettleWrites and ClaimWrites' GAVE_UP reap both write a
+    /// notice, so the text must not name a settle as the only producer.
+    #[test]
+    fn the_slice_1_text_names_both_notice_producers() {
+        let status = not_in_slice_1::<()>("PublishNotice").expect_err("unimplemented");
+        assert_eq!(status.code(), tonic::Code::Unimplemented);
+        let text = status.message();
+        assert!(text.contains("PublishNotice"), "{text}");
+        assert!(text.contains("SettleWrites"), "{text}");
+        assert!(text.contains("ClaimWrites"), "{text}");
+        assert!(!text.contains("only producer"), "{text}");
+    }
 
     fn big_claim() -> ClaimWritesResponse {
         ClaimWritesResponse {
