@@ -113,14 +113,7 @@ fn check(req: EnqueueWriteRequest) -> Result<Job, Status> {
         )));
     }
     let scope = req.scope.ok_or_else(|| invalid("scope is required"))?;
-    if scope.user_id.is_empty() || scope.project_id.is_empty() {
-        return Err(invalid("scope.user_id and scope.project_id are required"));
-    }
-    if scope.user_id.len() > 160 || scope.project_id.len() > 255 || scope.instance_id.len() > 160 {
-        return Err(invalid(
-            "scope.user_id and scope.instance_id are at most 160 bytes, scope.project_id at most 255",
-        ));
-    }
+    super::scope_demands(&scope)?;
     Ok(Job {
         target,
         user_id: scope.user_id.clone(),
@@ -496,3 +489,6 @@ async fn claimed(
         oldest_ready_age_seconds: age.max(0) as u64,
     })
 }
+
+#[cfg(test)]
+mod tests;
