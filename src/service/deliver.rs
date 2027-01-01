@@ -67,11 +67,7 @@ fn check(req: DeliverNoticesRequest) -> Result<Ask, Status> {
         )));
     }
     let scope = req.scope.unwrap_or_default();
-    if scope.user_id.is_empty() || scope.project_id.is_empty() {
-        return Err(Status::invalid_argument(
-            "scope.user_id and scope.project_id are required: a notice is addressed to both",
-        ));
-    }
+    super::scope_demands(&scope)?;
     Ok(Ask {
         user_id: scope.user_id,
         project_id: scope.project_id,
@@ -233,3 +229,6 @@ async fn hold(conn: &mut MySqlConnection, hooks: &Hooks) -> Result<(), Fail> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
